@@ -41,12 +41,17 @@ BANK_ADDRESS = "Wise US Inc, 108 W 13th St, Wilmington, DE, 19801, United States
 
 CURRENCY = "USD"
 
-# Standing monthly charges. Anything else (adjustments, reimbursements,
-# entertainment) is month-specific and added by hand after generating.
-BASE_FEE = 10200.00
+# Standing monthly charges, as adjusted from the January 2027 invoice (LC011).
+# Invoices up to LC010 were billed at the previous USD 10,200 base; regenerating
+# one of those months now would bill it at the new rate, so don't.
+# Anything else (adjustments, reimbursements, entertainment) is month-specific
+# and added by hand after generating.
+BASE_FEE = 11264.00
 BASE_DESCRIPTION = "Services rendered as Director, Business Development – Southeast Asia"
 ALLOWANCE = 200.00
 ALLOWANCE_DESCRIPTION = "Monthly fixed Cost-of-Work Allowance"
+INSURANCE_ALLOWANCE = 87.50
+INSURANCE_ALLOWANCE_DESCRIPTION = "Monthly Life/Medical Insurance Allowance"
 
 
 def fmt_amount(amount):
@@ -109,7 +114,7 @@ def replace_bracket(text, replacement):
 
 
 def fill_template(template_path, out_path, invoice_number, invoice_date, due_date, description, qty, fee,
-                  allowance, allowance_description):
+                  allowance, allowance_description, insurance_allowance, insurance_allowance_description):
     d = docx.Document(template_path)
 
     header_left, header_right = d.tables[0].rows[0].cells
@@ -126,19 +131,28 @@ def fill_template(template_path, out_path, invoice_number, invoice_date, due_dat
     set_run_text(dates_table.rows[0].cells[1].paragraphs[0], 0, invoice_date.strftime("%d/%m/%Y"))
     set_run_text(dates_table.rows[1].cells[1].paragraphs[0], 0, due_date.strftime("%d/%m/%Y"))
 
-    services = d.tables[2]
-    set_run_text(services.rows[1].cells[0].paragraphs[0], 0, description)
-    set_run_text(services.rows[1].cells[1].paragraphs[0], 0, str(qty))
-    set_run_text(services.rows[1].cells[2].paragraphs[0], 0, fmt_amount(fee))
-    set_run_text(services.rows[2].cells[0].paragraphs[0], 0, allowance_description)
-    set_run_text(services.rows[2].cells[1].paragraphs[0], 0, "1")
-    set_run_text(services.rows[2].cells[2].paragraphs[0], 0, fmt_amount(allowance))
-    for row in services.rows[3:]:
-        set_run_text(row.cells[0].paragraphs[0], 0, "")
-        set_run_text(row.cells[1].paragraphs[0], 0, "")
-        set_run_text(row.cells[2].paragraphs[0], 0, "")
+    # Standing monthly lines, in the order they appear on the invoice. A zero
+    # amount drops its line, so an allowance can be switched off from the CLI.
+    line_items = [(description, str(qty), fee)]
+    if allowance:
+        line_items.append((allowance_description, "1", allowance))
+    if insurance_allowance:
+        line_items.append((insurance_allowance_description, "1", insurance_allowance))
 
-    total = fee + allowance
+    services = d.tables[2]
+    fillable = services.rows[1:]
+    if len(line_items) > len(fillable):
+        raise SystemExit(f"The template has {len(fillable)} service rows but there are "
+                         f"{len(line_items)} standing lines to write.")
+    for row, (item_description, item_qty, item_amount) in zip(fillable, line_items):
+        set_cell_text(row.cells[0], item_description)
+        set_cell_text(row.cells[1], item_qty)
+        set_cell_text(row.cells[2], fmt_amount(item_amount))
+    for row in fillable[len(line_items):]:
+        for cell in row.cells:
+            set_cell_text(cell, "")
+
+    total = sum(amount for _, _, amount in line_items)
     totals = d.tables[3]
     set_run_text(totals.rows[0].cells[2].paragraphs[0], 0, fmt_amount(total))  # Subtotal
     set_run_text(totals.rows[1].cells[2].paragraphs[0], 0, "N/A")              # VAT (not applicable)
@@ -170,6 +184,11 @@ def main():
                         help=f"Fixed monthly allowance (default: {ALLOWANCE:,.0f}; pass 0 to omit the line)")
     parser.add_argument("--allowance-description", default=ALLOWANCE_DESCRIPTION,
                         help="Description for the allowance line")
+    parser.add_argument("--insurance-allowance", type=float, default=INSURANCE_ALLOWANCE,
+                        help=f"Monthly life/medical insurance allowance (default: {INSURANCE_ALLOWANCE:,.2f}; "
+                             "pass 0 to omit the line)")
+    parser.add_argument("--insurance-allowance-description", default=INSURANCE_ALLOWANCE_DESCRIPTION,
+                        help="Description for the insurance allowance line")
     parser.add_argument("--invoice-number", help="Override the auto-incremented invoice number")
     parser.add_argument("--dry-run", action="store_true", help="Print what would be generated without writing a file")
     args = parser.parse_args()
@@ -211,14 +230,16 @@ def main():
     print(f"  Due date             : {due_date.strftime('%d/%m/%Y')}")
     print(f"  Base fee             : {fmt_amount(args.fee)}")
     print(f"  Allowance            : {fmt_amount(args.allowance)}")
-    print(f"  Total due            : {fmt_amount(args.fee + args.allowance)}")
+    print(f"  Insurance allowance  : {fmt_amount(args.insurance_allowance)}")
+    print(f"  Total due            : {fmt_amount(args.fee + args.allowance + args.insurance_allowance)}")
 
     if args.dry_run:
         print("Dry run — no file written.")
         return
 
     fill_template(template_path, new_path, new_number, invoice_date, due_date, args.description, args.qty, args.fee,
-                  args.allowance, args.allowance_description)
+                  args.allowance, args.allowance_description,
+                  args.insurance_allowance, args.insurance_allowance_description)
     print(f"Wrote {new_path}")
     print("Note: Subtotal/VAT/Total are plain text, not live formulas — if you add claim lines, "
           "update the Subtotal and Total Due amounts by hand before sending it to the accountant.")
